@@ -189,7 +189,7 @@ public:
 	static int32 FindAvailablePort(int32 StartPort = 55560, int32 EndPort = 55600);
 
 	/** Write port to discovery file */
-	static void WritePortFile(int32 Port);
+	static bool WritePortFile(int32 Port);
 
 	/** Get port file path */
 	static FString GetPortFilePath();
@@ -479,6 +479,7 @@ private:
 private:
 	/** Server port - dynamically assigned to avoid conflicts */
 	int32 ServerPort = 55560;
+	bool bPublishedTcpPort = false;
 
 	/** Native HTTP/MCP port - dynamically assigned to avoid conflicts */
 	int32 HttpPort = 0;

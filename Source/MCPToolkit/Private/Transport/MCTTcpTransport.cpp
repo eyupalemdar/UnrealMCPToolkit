@@ -7,9 +7,30 @@
 #include "Interfaces/IPv4/IPv4Address.h"
 #include "SocketSubsystem.h"
 #include "Sockets.h"
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
 
 namespace MCPToolkit::Transport
 {
+// Legacy clients read a single port per project. Serialize replacement and
+// compare-before-remove across editor processes sharing that directory.
+bool PublishPort(const FString& Path, int32 Port)
+{
+	FSystemWideCriticalSection Lock(TEXT("MCPToolkitPortDiscovery"), FTimespan::FromSeconds(2));
+	if (!Lock.IsValid()) return false;
+	const FString Temp = Path + TEXT(".tmp");
+	return FFileHelper::SaveStringToFile(FString::FromInt(Port), *Temp)
+		&& IFileManager::Get().Move(*Path, *Temp);
+}
+
+void RemovePublishedPort(const FString& Path, int32 Port)
+{
+	FSystemWideCriticalSection Lock(TEXT("MCPToolkitPortDiscovery"), FTimespan::FromSeconds(2));
+	FString Current;
+	if (Lock.IsValid() && FFileHelper::LoadFileToString(Current, *Path) && Current == FString::FromInt(Port))
+		IFileManager::Get().Delete(*Path);
+}
+
 uint32 FMCTTcpTransport::Run(int32 ServerPort, const FMCTTcpTransportCallbacks& InCallbacks)
 {
 	UE_LOG(LogMCT, Log, TEXT("MCTExport TCP Server thread started on port %d"), ServerPort);
@@ -28,7 +49,7 @@ uint32 FMCTTcpTransport::Run(int32 ServerPort, const FMCTTcpTransportCallbacks& 
 		return 1;
 	}
 
-	ListenerSocket->SetReuseAddr(true);
+	ListenerSocket->SetReuseAddr(false);
 	ListenerSocket->SetNoDelay(true);
 
 	FIPv4Address LocalAddress;
@@ -84,6 +105,11 @@ uint32 FMCTTcpTransport::Run(int32 ServerPort, const FMCTTcpTransportCallbacks& 
 		}
 	}
 
+	if (InCallbacks.OnStopped)
+	{
+		InCallbacks.OnStopped();
+	}
+
 	if (ListenerSocket)
 	{
 		SocketSubsystem->DestroySocket(ListenerSocket);
@@ -95,21 +121,9 @@ uint32 FMCTTcpTransport::Run(int32 ServerPort, const FMCTTcpTransportCallbacks& 
 		FPlatformProcess::Sleep(0.01f);
 	}
 
-	if (InCallbacks.OnStopped)
-	{
-		InCallbacks.OnStopped();
-	}
 
 	UE_LOG(LogMCT, Log, TEXT("MCTExport TCP Server stopped"));
 	return 0;
-}
-
-void FMCTTcpTransport::Stop()
-{
-	if (ListenerSocket)
-	{
-		ListenerSocket->Close();
-	}
 }
 
 void FMCTTcpTransport::HandleClientConnection(FSocket* ClientSocket, const FMCTTcpTransportCallbacks& InCallbacks)

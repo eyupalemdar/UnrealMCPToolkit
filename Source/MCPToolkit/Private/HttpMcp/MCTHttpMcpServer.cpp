@@ -10,6 +10,7 @@
 #include "IHttpRouter.h"
 
 #include "HAL/FileManager.h"
+#include "Transport/MCTTcpTransport.h"
 #include "HAL/PlatformMisc.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Guid.h"
@@ -395,6 +396,9 @@ void FMCTHttpMcpServer::Start(const FMCTHttpMcpCallbacks& InCallbacks)
 	McpSessionExpiredCount.Reset();
 
 	HttpPort = Callbacks.FindAvailablePort ? Callbacks.FindAvailablePort(55610, 55650) : 0;
+	if (HttpPort <= 0) return;
+	// With listeners enabled GetHttpRouter(..., true) verifies the actual bind.
+	FHttpServerModule::Get().StartAllListeners();
 	HttpRouter = FHttpServerModule::Get().GetHttpRouter(static_cast<uint32>(HttpPort), true);
 	if (!HttpRouter.IsValid())
 	{
@@ -403,7 +407,8 @@ void FMCTHttpMcpServer::Start(const FMCTHttpMcpCallbacks& InCallbacks)
 		return;
 	}
 
-	auto BindRoute = [this](const TCHAR* Path, EHttpServerRequestVerbs Verbs, TFunction<FString(const FHttpServerRequest&)> Handler)
+	bool bRoutesBound = true;
+	auto BindRoute = [this, &bRoutesBound](const TCHAR* Path, EHttpServerRequestVerbs Verbs, TFunction<FString(const FHttpServerRequest&)> Handler)
 	{
 		const FString Route(Path);
 		FHttpRouteHandle Handle = HttpRouter->BindRoute(
@@ -435,9 +440,14 @@ void FMCTHttpMcpServer::Start(const FMCTHttpMcpCallbacks& InCallbacks)
 		{
 			HttpRouteHandles.Add(Handle);
 		}
+		else
+		{
+			bRoutesBound = false;
+			UE_LOG(LogMCT, Warning, TEXT("Could not bind %s on port %d"), Path, HttpPort);
+		}
 	};
 
-	auto BindTextRoute = [this](const TCHAR* Path, EHttpServerRequestVerbs Verbs, const FString& ContentType, TFunction<FString(const FHttpServerRequest&)> Handler)
+	auto BindTextRoute = [this, &bRoutesBound](const TCHAR* Path, EHttpServerRequestVerbs Verbs, const FString& ContentType, TFunction<FString(const FHttpServerRequest&)> Handler)
 	{
 		const FString Route(Path);
 		FHttpRouteHandle Handle = HttpRouter->BindRoute(
@@ -468,6 +478,11 @@ void FMCTHttpMcpServer::Start(const FMCTHttpMcpCallbacks& InCallbacks)
 		if (Handle.IsValid())
 		{
 			HttpRouteHandles.Add(Handle);
+		}
+		else
+		{
+			bRoutesBound = false;
+			UE_LOG(LogMCT, Warning, TEXT("Could not bind %s on port %d"), Path, HttpPort);
 		}
 	};
 
@@ -567,24 +582,35 @@ void FMCTHttpMcpServer::Start(const FMCTHttpMcpCallbacks& InCallbacks)
 			OnComplete(MakeHttpJsonResponse(ResponseJson, 200, ResponseSessionId));
 			return true;
 		}));
-	if (McpRouteHandle.IsValid())
+	if (!McpRouteHandle.IsValid())
 	{
-		HttpRouteHandles.Add(McpRouteHandle);
+		UE_LOG(LogMCT, Warning, TEXT("Could not bind /mcp on port %d"), HttpPort);
+		Stop();
+		return;
 	}
-
-	FHttpServerModule::Get().StartAllListeners();
-	bHttpServerRunning = HttpRouteHandles.Num() > 0;
-
-	if (bHttpServerRunning)
+	HttpRouteHandles.Add(McpRouteHandle);
+	if (!bRoutesBound)
 	{
-		const FString HttpPortPath = FPaths::Combine(FPaths::ProjectIntermediateDir(), TEXT("MCTExport_http_port.txt"));
-		FFileHelper::SaveStringToFile(FString::FromInt(HttpPort), *HttpPortPath);
-		UE_LOG(LogMCT, Log, TEXT("MCPToolkit HTTP/MCP routes listening on http://127.0.0.1:%d/mcp"), HttpPort);
+		Stop();
+		return;
 	}
+	bHttpServerRunning = true;
+	const FString Path = FPaths::Combine(FPaths::ProjectIntermediateDir(), TEXT("MCTExport_http_port.txt"));
+	bPublishedHttpPort = Transport::PublishPort(Path, HttpPort);
+	if (!bPublishedHttpPort)
+		UE_LOG(LogMCT, Warning, TEXT("Failed to publish HTTP port %d"), HttpPort);
+	UE_LOG(LogMCT, Log, TEXT("MCPToolkit HTTP/MCP routes listening on http://127.0.0.1:%d/mcp"), HttpPort);
 }
 
 void FMCTHttpMcpServer::Stop()
 {
+	if (bPublishedHttpPort)
+	{
+		const FString Path = FPaths::Combine(FPaths::ProjectIntermediateDir(), TEXT("MCTExport_http_port.txt"));
+		Transport::RemovePublishedPort(Path, HttpPort);
+		bPublishedHttpPort = false;
+	}
+	HttpPort = 0;
 	if (HttpRouter.IsValid())
 	{
 		for (const FHttpRouteHandle& Handle : HttpRouteHandles)

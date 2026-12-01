@@ -117,19 +117,11 @@ int32 FMCTTcpServer::FindAvailablePort(int32 StartPort, int32 EndPort)
 	return StartPort;
 }
 
-void FMCTTcpServer::WritePortFile(int32 Port)
+bool FMCTTcpServer::WritePortFile(int32 Port)
 {
-	FString PortFilePath = GetPortFilePath();
-	FString PortString = FString::FromInt(Port);
-
-	if (FFileHelper::SaveStringToFile(PortString, *PortFilePath))
-	{
-		UE_LOG(LogMCT, Log, TEXT("Written port %d to: %s"), Port, *PortFilePath);
-	}
-	else
-	{
-		UE_LOG(LogMCT, Warning, TEXT("Failed to write port file: %s"), *PortFilePath);
-	}
+	if (MCPToolkit::Transport::PublishPort(GetPortFilePath(), Port)) return true;
+	UE_LOG(LogMCT, Warning, TEXT("Failed to publish TCP port %d"), Port);
+	return false;
 }
 
 FString FMCTTcpServer::GetPortFilePath()
@@ -579,11 +571,15 @@ uint32 FMCTTcpServer::Run()
 	};
 	Callbacks.OnListening = [this]()
 	{
+		bPublishedTcpPort = WritePortFile(ServerPort);
 		bIsRunning = true;
 		WriteEditorRegistryFile();
 	};
 	Callbacks.OnStopped = [this]()
 	{
+		RemoveEditorRegistryFile();
+		if (bPublishedTcpPort) MCPToolkit::Transport::RemovePublishedPort(GetPortFilePath(), ServerPort);
+		bPublishedTcpPort = false;
 		bIsRunning = false;
 	};
 	return TcpTransport.Run(ServerPort, Callbacks);
@@ -592,7 +588,6 @@ uint32 FMCTTcpServer::Run()
 void FMCTTcpServer::Stop()
 {
 	bStopRequested = true;
-	TcpTransport.Stop();
 }
 
 void FMCTTcpServer::Exit()
@@ -602,7 +597,7 @@ void FMCTTcpServer::Exit()
 
 void FMCTTcpServer::StartServer()
 {
-	if (bIsRunning)
+	if (ServerThread)
 	{
 		UE_LOG(LogMCT, Warning, TEXT("TCP Server already running"));
 		return;
@@ -614,8 +609,6 @@ void FMCTTcpServer::StartServer()
 	EditorRegistryFilePath = GetEditorRegistryFilePath(ServerPort);
 	ServerStartedAtUtc = FDateTime::UtcNow().ToIso8601();
 
-	// Write port to discovery file
-	WritePortFile(ServerPort);
 	StartHttpServer();
 
 	bStopRequested = false;
@@ -623,6 +616,7 @@ void FMCTTcpServer::StartServer()
 
 	if (!ServerThread)
 	{
+		StopHttpServer();
 		UE_LOG(LogMCT, Error, TEXT("Failed to create server thread"));
 	}
 }
@@ -636,9 +630,7 @@ void FMCTTcpServer::StopServer()
 
 	UE_LOG(LogMCT, Log, TEXT("Stopping MCTExport TCP Server..."));
 
-	StopHttpServer();
 	bStopRequested = true;
-	TcpTransport.Stop();
 
 	if (ServerThread)
 	{
@@ -647,7 +639,7 @@ void FMCTTcpServer::StopServer()
 		ServerThread = nullptr;
 	}
 
-	RemoveEditorRegistryFile();
+	StopHttpServer();
 }
 
 FString FMCTTcpServer::ProcessCommand(const FString& JsonCommand)

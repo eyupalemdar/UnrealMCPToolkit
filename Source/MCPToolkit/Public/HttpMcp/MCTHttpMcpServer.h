@@ -95,6 +95,7 @@ private:
 	TSharedPtr<IHttpRouter> HttpRouter;
 	TArray<FHttpRouteHandle> HttpRouteHandles;
 	bool bHttpServerRunning = false;
+	bool bPublishedHttpPort = false;
 	FString HttpAuthToken;
 	TArray<FString> HttpAllowedOrigins;
 	FString HttpAllowedOriginsConfig;

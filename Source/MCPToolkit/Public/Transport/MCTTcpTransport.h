@@ -10,6 +10,9 @@ class FSocket;
 
 namespace MCPToolkit::Transport
 {
+bool PublishPort(const FString& Path, int32 Port);
+void RemovePublishedPort(const FString& Path, int32 Port);
+
 struct FMCTTcpTransportCallbacks
 {
 	TFunction<FString(const FString& JsonCommand)> ProcessCommand;
@@ -22,7 +25,6 @@ class FMCTTcpTransport
 {
 public:
 	uint32 Run(int32 ServerPort, const FMCTTcpTransportCallbacks& InCallbacks);
-	void Stop();
 
 	int32 GetActiveClientConnections() const { return ActiveClientConnections.GetValue(); }
 
